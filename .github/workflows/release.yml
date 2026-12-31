@@ -1,0 +1,252 @@
+name: Build and Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Target Windows architecture to build'
+        required: false
+        default: 'arm64'
+        type: choice
+        options:
+          - arm64
+          - x64
+          - both
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        shell: bash
+        run: |
+          ARCH="${{ inputs.arch }}"
+          ARM64='{"arch":"arm64","os":"windows-11-arm","node_arch":"arm64","msvc_arch":"arm64","rust_target":"aarch64-pc-windows-msvc","unpacked_dir":"dist/win-arm64-unpacked","pe_machine":"0xAA64"}'
+          X64='{"arch":"x64","os":"windows-2022","node_arch":"x64","msvc_arch":"amd64","rust_target":"x86_64-pc-windows-msvc","unpacked_dir":"dist/win-unpacked","pe_machine":"0x8664"}'
+          if [[ "${GITHUB_REF}" == refs/tags/v* || "${ARCH}" == "both" ]]; then
+            echo "matrix={\"include\":[${ARM64},${X64}]}" >> "$GITHUB_OUTPUT"
+          elif [[ "${ARCH}" == "x64" ]]; then
+            echo "matrix={\"include\":[${X64}]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix={\"include\":[${ARM64}]}" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-windows:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+
+    env:
+      ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
+      ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          architecture: ${{ matrix.node_arch }}
+          cache: 'pnpm'
+
+      # node-gyp (via electron-builder install-app-deps) needs distutils, which was
+      # removed from Python 3.12 stdlib. Pin 3.11 so native rebuilds work on CI.
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust_target }}
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Setup Latest node-gyp (VS 18 / 2026 support)
+        shell: pwsh
+        run: |
+          npm install -g node-gyp@latest
+          $ngRoot = (npm root -g).Trim()
+          $ngBin = Join-Path $ngRoot "node-gyp\bin\node-gyp.js"
+          if (-not (Test-Path $ngBin)) {
+            Write-Error "node-gyp bin not found at $ngBin"
+            exit 1
+          }
+          "npm_config_node_gyp=$ngBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          node $ngBin --version
+
+      - name: Print Toolchain Info
+        shell: pwsh
+        run: |
+          node -p "process.platform + ' ' + process.arch + ' ' + process.version"
+          python --version
+          rustc -Vv
+          pnpm --version
+
+      - name: Install Dependencies
+        shell: pwsh
+        env:
+          npm_config_arch: ${{ matrix.arch }}
+          npm_config_target_arch: ${{ matrix.arch }}
+        run: |
+          pnpm install --no-frozen-lockfile
+
+      - name: Ensure Native Addons for ARM64
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        env:
+          npm_config_arch: arm64
+          npm_config_target_arch: arm64
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # 1) Ensure get-windows has lib/binding/napi-9-win32-unknown-arm64/node-get-windows.node
+          $gwDirs = Get-ChildItem "node_modules" -Recurse -Depth 3 -Directory -Filter "get-windows" -ErrorAction SilentlyContinue
+          foreach ($gwDir in $gwDirs) {
+            $targetDir = Join-Path $gwDir.FullName "lib\binding\napi-9-win32-unknown-arm64"
+            $targetNode = Join-Path $targetDir "node-get-windows.node"
+            if (-not (Test-Path $targetNode)) {
+              $builtNode = Join-Path $gwDir.FullName "build\Release\node-get-windows.node"
+              if (-not (Test-Path $builtNode)) {
+                Write-Host "Building get-windows natively for arm64 in $($gwDir.FullName) ..."
+                Push-Location $gwDir.FullName
+                node $env:npm_config_node_gyp rebuild --arch=arm64
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                Pop-Location
+              }
+              New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+              Copy-Item -Force $builtNode $targetNode
+              Write-Host "Placed arm64 get-windows addon at $targetNode"
+            } else {
+              Write-Host "Found existing arm64 get-windows addon at $targetNode"
+            }
+          }
+
+          # 2) Verify all leveldown copies have build/Release/leveldown.node compiled for arm64
+          $ldDirs = Get-ChildItem "node_modules" -Recurse -Depth 3 -Directory -Filter "leveldown" -ErrorAction SilentlyContinue
+          $needRebuild = $false
+          foreach ($ldDir in $ldDirs) {
+            $ldNode = Join-Path $ldDir.FullName "build\Release\leveldown.node"
+            if (-not (Test-Path $ldNode)) {
+              Write-Host "Missing built leveldown addon in $($ldDir.FullName)"
+              $needRebuild = $true
+            } else {
+              Write-Host "Found built leveldown addon at $ldNode"
+            }
+          }
+          if ($needRebuild) {
+            npx electron-builder install-app-deps --arch=arm64
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build & Package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pnpm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx electron-builder --win nsis --${{ matrix.arch }} --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Native PE Architecture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $unpacked = "${{ matrix.unpacked_dir }}"
+          $targetArch = "${{ matrix.arch }}"
+          $otherArch = if ($targetArch -eq 'arm64') { 'x64' } else { 'arm64' }
+          $expected = [Convert]::ToUInt16("${{ matrix.pe_machine }}", 16)
+          function Get-PeMachine([string]$file) {
+            $bytes = [System.IO.File]::ReadAllBytes($file)
+            $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+            return [BitConverter]::ToUInt16($bytes, $peOff + 4)
+          }
+          $mustCheck = @(
+            "$unpacked\Vnite.exe",
+            "$unpacked\resources\monitor\vnite-process-monitor.exe"
+          )
+          $skipRegex = "prebuilds\\(android|darwin|linux|win32-ia32|win32-$otherArch)|koffi\\(darwin|freebsd|linux|musl|openbsd|win32_ia32|win32_$otherArch)|binding\\napi-\d+-(darwin|linux|win32-unknown-$otherArch)"
+          $unpackedNodes = Get-ChildItem "$unpacked\resources\app.asar.unpacked" -Recurse -Include *.node |
+            Where-Object { $_.FullName -notmatch $skipRegex }
+          $failed = $false
+          $foundLeveldown = $false
+          $foundVniteNative = $false
+          $foundGetWindows = $false
+          foreach ($f in ($mustCheck + ($unpackedNodes | ForEach-Object { $_.FullName }))) {
+            if (-not (Test-Path $f)) {
+              Write-Error "Missing expected binary: $f"
+              $failed = $true
+              continue
+            }
+            $m = Get-PeMachine $f
+            $hex = "0x{0:X4}" -f $m
+            $rel = $f.Replace((Get-Location).Path + "\", "")
+            Write-Host "$hex  $rel"
+            if ($rel -match 'leveldown\.node$') { $foundLeveldown = $true }
+            if ($rel -match 'vnite-native.*\.node$') { $foundVniteNative = $true }
+            if ($rel -match 'node-get-windows\.node$') { $foundGetWindows = $true }
+            if ($m -ne $expected) {
+              Write-Error "Architecture mismatch for $rel : got $hex, expected ${{ matrix.pe_machine }}"
+              $failed = $true
+            }
+          }
+          if (-not $foundLeveldown) { Write-Error "Missing leveldown.node for $targetArch"; $failed = $true }
+          if (-not $foundVniteNative) { Write-Error "Missing vnite-native .node for $targetArch"; $failed = $true }
+          if (-not $foundGetWindows) { Write-Error "Missing node-get-windows.node for $targetArch"; $failed = $true }
+          if ($failed) { exit 1 }
+
+      - name: Locate Outputs
+        id: outputs
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist -Filter "*-${{ matrix.arch }}-setup.exe" | Select-Object -First 1
+          if (-not $exe) {
+            Write-Host "dist contents:"
+            Get-ChildItem dist | Format-Table Name, Length
+            exit 1
+          }
+          "exe=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Setup EXE: $($exe.Name) ($([Math]::Round($exe.Length/1MB, 2)) MB)"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vnite-win-${{ matrix.arch }}
+          path: |
+            ${{ steps.outputs.outputs.exe }}
+            dist/latest*.yml
+            dist/*-${{ matrix.arch }}-setup.exe.blockmap
+          retention-days: 14
+
+      - name: Upload to Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.outputs.outputs.exe }}
+            dist/latest*.yml
+            dist/*-${{ matrix.arch }}-setup.exe.blockmap
+          draft: false
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

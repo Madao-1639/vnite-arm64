@@ -48,7 +48,7 @@ win:
       to: monitor/vnite-process-monitor.exe
 
 nsis:
-  artifactName: ${name}-${version}-setup.${ext}
+  artifactName: ${name}-${version}-${arch}-setup.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
@@ -84,5 +84,5 @@ npmRebuild: false
 
 publish:
   provider: github
-  owner: ximu3
-  repo: vnite
+  owner: Madao-1639
+  repo: vnite-arm64
