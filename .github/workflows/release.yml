@@ -46,8 +46,9 @@ jobs:
       contents: write
 
     env:
-      ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
-      ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
+      VCToolsTelemetryOptOut: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      MSBUILDDISABLENODEREUSE: '1'
 
     steps:
       - name: Checkout Code
@@ -81,6 +82,16 @@ jobs:
         with:
           arch: ${{ matrix.msvc_arch }}
 
+      - name: Disable MSVC vctip telemetry daemon (prevents CI pipe hang)
+        shell: pwsh
+        run: |
+          if ($env:VSINSTALLDIR -and (Test-Path $env:VSINSTALLDIR)) {
+            Get-ChildItem $env:VSINSTALLDIR -Recurse -Filter "vctip.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "Removing $($_.FullName)"
+              Remove-Item -Force $_.FullName -ErrorAction SilentlyContinue
+            }
+          }
+
       - name: Setup Latest node-gyp (VS 18 / 2026 support)
         shell: pwsh
         run: |
@@ -107,12 +118,14 @@ jobs:
           pnpm --version
 
       - name: Install Dependencies
+        timeout-minutes: 12
         shell: pwsh
         env:
           npm_config_arch: ${{ matrix.arch }}
           npm_config_target_arch: ${{ matrix.arch }}
         run: |
           pnpm install --no-frozen-lockfile
+          Stop-Process -Name "vctip","mspdbsrv" -Force -ErrorAction SilentlyContinue
 
       - name: Ensure Native Addons for ARM64
         if: matrix.arch == 'arm64'
