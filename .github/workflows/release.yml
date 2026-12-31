@@ -59,7 +59,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           architecture: ${{ matrix.node_arch }}
           cache: 'pnpm'
 
@@ -91,8 +91,12 @@ jobs:
             Write-Error "node-gyp bin not found at $ngBin"
             exit 1
           }
+          $pyExe = Join-Path $env:pythonLocation "python.exe"
           "npm_config_node_gyp=$ngBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "npm_config_python=$pyExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PYTHON=$pyExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           node $ngBin --version
+          & $pyExe --version
 
       - name: Print Toolchain Info
         shell: pwsh
