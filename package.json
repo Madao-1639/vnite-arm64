@@ -21,7 +21,7 @@
     "test:native": "pnpm --filter vnite-native run test:rs",
     "prebuild": "pnpm run build:native",
     "build": "pnpm run typecheck && electron-vite build",
-    "postinstall": "electron-builder install-app-deps",
+    "postinstall": "node -e \"if (!process.env.SKIP_ELECTRON_REBUILD) require('child_process').execSync('electron-builder install-app-deps', { stdio: 'inherit' })\"",
     "build:unpack": "pnpm run build && electron-builder --dir",
     "build:win": "pnpm run build && electron-builder --win",
     "build:win:arm64": "pnpm run build && electron-builder --win nsis --arm64",

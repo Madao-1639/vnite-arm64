@@ -123,6 +123,7 @@ jobs:
         env:
           npm_config_arch: ${{ matrix.arch }}
           npm_config_target_arch: ${{ matrix.arch }}
+          SKIP_ELECTRON_REBUILD: '1'
         run: |
           pnpm install --no-frozen-lockfile
           Stop-Process -Name "vctip","mspdbsrv" -Force -ErrorAction SilentlyContinue
@@ -160,19 +161,17 @@ jobs:
 
           # 2) Verify all leveldown copies have build/Release/leveldown.node compiled for arm64
           $ldDirs = Get-ChildItem "node_modules" -Recurse -Depth 3 -Directory -Filter "leveldown" -ErrorAction SilentlyContinue
-          $needRebuild = $false
           foreach ($ldDir in $ldDirs) {
             $ldNode = Join-Path $ldDir.FullName "build\Release\leveldown.node"
             if (-not (Test-Path $ldNode)) {
-              Write-Host "Missing built leveldown addon in $($ldDir.FullName)"
-              $needRebuild = $true
+              Write-Host "Building missing leveldown addon in $($ldDir.FullName) ..."
+              Push-Location $ldDir.FullName
+              node $env:npm_config_node_gyp rebuild --arch=arm64
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              Pop-Location
             } else {
               Write-Host "Found built leveldown addon at $ldNode"
             }
-          }
-          if ($needRebuild) {
-            npx electron-builder install-app-deps --arch=arm64
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       - name: Build & Package
@@ -231,6 +230,31 @@ jobs:
           if (-not $foundVniteNative) { Write-Error "Missing vnite-native .node for $targetArch"; $failed = $true }
           if (-not $foundGetWindows) { Write-Error "Missing node-get-windows.node for $targetArch"; $failed = $true }
           if ($failed) { exit 1 }
+
+      - name: Smoke Test Native Addons inside Packaged Electron
+        shell: pwsh
+        env:
+          ELECTRON_RUN_AS_NODE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vniteExe = Resolve-Path "${{ matrix.unpacked_dir }}\Vnite.exe"
+          $asar = Resolve-Path "${{ matrix.unpacked_dir }}\resources\app.asar"
+          $testCode = @'
+          const path = require('path');
+          const { createRequire } = require('module');
+          const req = createRequire(path.join(process.argv[1], 'package.json'));
+          console.log('Electron runtime arch:', process.arch, 'node:', process.versions.node, 'electron:', process.versions.electron);
+          for (const mod of ['leveldown', 'pouchdb', 'vnite-native', 'sharp', 'koffi', 'node-screenshots-new']) {
+            const m = req(mod);
+            console.log('OK require:', mod, typeof m);
+          }
+          (async () => {
+            const gw = await import('file:///' + path.join(process.argv[1], 'node_modules', 'get-windows', 'index.js').replace(/\\/g, '/'));
+            console.log('OK import: get-windows', Object.keys(gw));
+          })().catch((e) => { console.error(e); process.exit(1); });
+          '@
+          & $vniteExe -e $testCode $asar
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Locate Outputs
         id: outputs
