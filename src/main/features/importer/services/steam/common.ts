@@ -2,13 +2,14 @@ import { GetOwnedGamesResponse } from './types'
 import { SteamFormattedGameInfo } from '@appTypes/utils'
 import { addGameToDB } from '~/features/adder'
 import { ipcManager } from '~/core/ipc'
+import { getRuntimeEnv } from '~/utils/runtimeEnv'
 import { net } from 'electron'
 
 export async function getUserSteamGames(steamId: string): Promise<SteamFormattedGameInfo[]> {
   const endpoints = ['https://api.steampowered.com']
 
   const searchParams = new URLSearchParams({
-    key: import.meta.env.VITE_STEAM_API_KEY,
+    key: getRuntimeEnv('VITE_STEAM_API_KEY', import.meta.env.VITE_STEAM_API_KEY),
     steamid: steamId,
     format: 'json',
     include_appinfo: '1',

@@ -3,6 +3,7 @@ import { GameList, GameMetadata, ScraperIdentifier } from '@appTypes/utils'
 import i18next from 'i18next'
 import { isHttpError } from '../../errors'
 import { createScraperFetch, readScraperJson } from '../../request'
+import { getRuntimeEnv } from '~/utils/runtimeEnv'
 import { getGameBackgroundsFromVNDB } from '../vndb/api'
 import { BangumiSearchResult, BangumiSubject } from './types'
 
@@ -101,7 +102,7 @@ async function fetchBangumi<T>(
     url.searchParams.append(key, String(value))
   })
 
-  const apiKey = import.meta.env.VITE_BANGUMI_API_KEY || ''
+  const apiKey = getRuntimeEnv('VITE_BANGUMI_API_KEY', import.meta.env.VITE_BANGUMI_API_KEY)
 
   const response = await fetch(url.toString(), {
     headers: {

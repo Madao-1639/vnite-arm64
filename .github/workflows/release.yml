@@ -1,47 +1,14 @@
-name: Build and Release
+name: Build and Release (Windows ARM64)
 
 on:
   workflow_dispatch:
-    inputs:
-      arch:
-        description: 'Target Windows architecture to build'
-        required: false
-        default: 'arm64'
-        type: choice
-        options:
-          - arm64
-          - x64
-          - both
   push:
     tags:
       - 'v*'
 
 jobs:
-  prepare:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      - id: set-matrix
-        shell: bash
-        run: |
-          ARCH="${{ inputs.arch }}"
-          ARM64='{"arch":"arm64","os":"windows-11-arm","node_arch":"arm64","msvc_arch":"arm64","rust_target":"aarch64-pc-windows-msvc","unpacked_dir":"dist/win-arm64-unpacked","pe_machine":"0xAA64"}'
-          X64='{"arch":"x64","os":"windows-2022","node_arch":"x64","msvc_arch":"amd64","rust_target":"x86_64-pc-windows-msvc","unpacked_dir":"dist/win-unpacked","pe_machine":"0x8664"}'
-          if [[ "${GITHUB_REF}" == refs/tags/v* || "${ARCH}" == "both" ]]; then
-            echo "matrix={\"include\":[${ARM64},${X64}]}" >> "$GITHUB_OUTPUT"
-          elif [[ "${ARCH}" == "x64" ]]; then
-            echo "matrix={\"include\":[${X64}]}" >> "$GITHUB_OUTPUT"
-          else
-            echo "matrix={\"include\":[${ARM64}]}" >> "$GITHUB_OUTPUT"
-          fi
-
-  build-windows:
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
+  build-win-arm64:
+    runs-on: windows-11-arm
     permissions:
       contents: write
 
@@ -61,11 +28,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          architecture: ${{ matrix.node_arch }}
+          architecture: arm64
           cache: 'pnpm'
 
-      # node-gyp (via electron-builder install-app-deps) needs distutils, which was
-      # removed from Python 3.12 stdlib. Pin 3.11 so native rebuilds work on CI.
+      # node-gyp needs distutils, which was removed from Python 3.12 stdlib.
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -75,12 +41,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
-          targets: ${{ matrix.rust_target }}
+          targets: aarch64-pc-windows-msvc
 
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
         with:
-          arch: ${{ matrix.msvc_arch }}
+          arch: arm64
 
       - name: Disable MSVC vctip telemetry daemon (prevents CI pipe hang)
         shell: pwsh
@@ -121,15 +87,14 @@ jobs:
         timeout-minutes: 12
         shell: pwsh
         env:
-          npm_config_arch: ${{ matrix.arch }}
-          npm_config_target_arch: ${{ matrix.arch }}
+          npm_config_arch: arm64
+          npm_config_target_arch: arm64
           SKIP_ELECTRON_REBUILD: '1'
         run: |
           pnpm install --no-frozen-lockfile
           Stop-Process -Name "vctip","mspdbsrv" -Force -ErrorAction SilentlyContinue
 
       - name: Ensure Native Addons for ARM64
-        if: matrix.arch == 'arm64'
         shell: pwsh
         env:
           npm_config_arch: arm64
@@ -178,20 +143,30 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Optional build-time secrets (leave unset on public forks; use local app/env.json instead)
+          VITE_IGDB_API_ID: ${{ secrets.VITE_IGDB_API_ID }}
+          VITE_IGDB_API_KEY: ${{ secrets.VITE_IGDB_API_KEY }}
+          VITE_STEAM_API_KEY: ${{ secrets.VITE_STEAM_API_KEY }}
+          VITE_STEAMGRIDDB_API_KEY: ${{ secrets.VITE_STEAMGRIDDB_API_KEY }}
+          VITE_BANGUMI_API_KEY: ${{ secrets.VITE_BANGUMI_API_KEY }}
+          VITE_AUTHENTIK_SERVER_URL: ${{ secrets.VITE_AUTHENTIK_SERVER_URL }}
+          VITE_AUTHENTIK_CLIENT_ID: ${{ secrets.VITE_AUTHENTIK_CLIENT_ID }}
+          VITE_AUTHENTIK_CLIENT_SECRET: ${{ secrets.VITE_AUTHENTIK_CLIENT_SECRET }}
+          VITE_COUCHDB_SERVER_URL: ${{ secrets.VITE_COUCHDB_SERVER_URL }}
+          VITE_COUCHDB_USERNAME: ${{ secrets.VITE_COUCHDB_USERNAME }}
+          VITE_COUCHDB_PASSWORD: ${{ secrets.VITE_COUCHDB_PASSWORD }}
         run: |
           pnpm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npx electron-builder --win nsis --${{ matrix.arch }} --publish never
+          npx electron-builder --win nsis --arm64 --publish never
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify Native PE Architecture
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $unpacked = "${{ matrix.unpacked_dir }}"
-          $targetArch = "${{ matrix.arch }}"
-          $otherArch = if ($targetArch -eq 'arm64') { 'x64' } else { 'arm64' }
-          $expected = [Convert]::ToUInt16("${{ matrix.pe_machine }}", 16)
+          $unpacked = "dist/win-arm64-unpacked"
+          $expected = [Convert]::ToUInt16("0xAA64", 16)
           function Get-PeMachine([string]$file) {
             $bytes = [System.IO.File]::ReadAllBytes($file)
             $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
@@ -201,7 +176,7 @@ jobs:
             "$unpacked\Vnite.exe",
             "$unpacked\resources\monitor\vnite-process-monitor.exe"
           )
-          $skipRegex = "prebuilds\\(android|darwin|linux|win32-ia32|win32-$otherArch)|koffi\\(darwin|freebsd|linux|musl|openbsd|win32_ia32|win32_$otherArch)|binding\\napi-\d+-(darwin|linux|win32-unknown-$otherArch)"
+          $skipRegex = "prebuilds\\(android|darwin|linux|win32-ia32|win32-x64)|koffi\\(darwin|freebsd|linux|musl|openbsd|win32_ia32|win32_x64)|binding\\napi-\d+-(darwin|linux|win32-unknown-x64)"
           $unpackedNodes = Get-ChildItem "$unpacked\resources\app.asar.unpacked" -Recurse -Include *.node |
             Where-Object { $_.FullName -notmatch $skipRegex }
           $failed = $false
@@ -222,13 +197,13 @@ jobs:
             if ($rel -match 'vnite-native.*\.node$') { $foundVniteNative = $true }
             if ($rel -match 'node-get-windows\.node$') { $foundGetWindows = $true }
             if ($m -ne $expected) {
-              Write-Error "Architecture mismatch for $rel : got $hex, expected ${{ matrix.pe_machine }}"
+              Write-Error "Architecture mismatch for $rel : got $hex, expected 0xAA64"
               $failed = $true
             }
           }
-          if (-not $foundLeveldown) { Write-Error "Missing leveldown.node for $targetArch"; $failed = $true }
-          if (-not $foundVniteNative) { Write-Error "Missing vnite-native .node for $targetArch"; $failed = $true }
-          if (-not $foundGetWindows) { Write-Error "Missing node-get-windows.node for $targetArch"; $failed = $true }
+          if (-not $foundLeveldown) { Write-Error "Missing leveldown.node for arm64"; $failed = $true }
+          if (-not $foundVniteNative) { Write-Error "Missing vnite-native .node for arm64"; $failed = $true }
+          if (-not $foundGetWindows) { Write-Error "Missing node-get-windows.node for arm64"; $failed = $true }
           if ($failed) { exit 1 }
 
       - name: Smoke Test Native Addons inside Packaged Electron
@@ -237,8 +212,8 @@ jobs:
           ELECTRON_RUN_AS_NODE: '1'
         run: |
           $ErrorActionPreference = 'Stop'
-          $vniteExe = Resolve-Path "${{ matrix.unpacked_dir }}\Vnite.exe"
-          $asar = Resolve-Path "${{ matrix.unpacked_dir }}\resources\app.asar"
+          $vniteExe = Resolve-Path "dist/win-arm64-unpacked\Vnite.exe"
+          $asar = Resolve-Path "dist/win-arm64-unpacked\resources\app.asar"
           $testCode = @'
           const path = require('path');
           const { createRequire } = require('module');
@@ -260,7 +235,7 @@ jobs:
         id: outputs
         shell: pwsh
         run: |
-          $exe = Get-ChildItem dist -Filter "*-${{ matrix.arch }}-setup.exe" | Select-Object -First 1
+          $exe = Get-ChildItem dist -Filter "*-arm64-setup.exe" | Select-Object -First 1
           if (-not $exe) {
             Write-Host "dist contents:"
             Get-ChildItem dist | Format-Table Name, Length
@@ -272,11 +247,11 @@ jobs:
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: vnite-win-${{ matrix.arch }}
+          name: vnite-win-arm64
           path: |
             ${{ steps.outputs.outputs.exe }}
             dist/latest*.yml
-            dist/*-${{ matrix.arch }}-setup.exe.blockmap
+            dist/*-arm64-setup.exe.blockmap
           retention-days: 14
 
       - name: Upload to Release
@@ -286,7 +261,7 @@ jobs:
           files: |
             ${{ steps.outputs.outputs.exe }}
             dist/latest*.yml
-            dist/*-${{ matrix.arch }}-setup.exe.blockmap
+            dist/*-arm64-setup.exe.blockmap
           draft: false
           generate_release_notes: true
         env:

@@ -1,5 +1,6 @@
 import { isHttpError, logScraperError } from '../../errors'
 import { createScraperFetch, readScraperJson } from '../../request'
+import { getRuntimeEnv } from '~/utils/runtimeEnv'
 import {
   getGameBackgroundsByName as getGameBackgroundsByNameFromSteam,
   getGameBackgrounds as getGameBackgroundsFromSteam,
@@ -11,8 +12,6 @@ import {
 
 const fetch = createScraperFetch()
 
-const STEAMGRIDDB_API_KEY = import.meta.env.VITE_STEAMGRIDDB_API_KEY || ''
-
 const API_ENDPOINT = 'https://www.steamgriddb.com/api/v2'
 
 async function fetchSteamGridDb(
@@ -21,10 +20,11 @@ async function fetchSteamGridDb(
 ): Promise<any> {
   const params = new URLSearchParams(queryParams)
   const url = `${API_ENDPOINT}/${endpoint}${queryParams ? `?${params.toString()}` : ''}`
+  const apiKey = getRuntimeEnv('VITE_STEAMGRIDDB_API_KEY', import.meta.env.VITE_STEAMGRIDDB_API_KEY)
 
   const response = await fetch(url, {
     headers: {
-      Authorization: `Bearer ${STEAMGRIDDB_API_KEY}`
+      Authorization: `Bearer ${apiKey}`
     }
   })
 

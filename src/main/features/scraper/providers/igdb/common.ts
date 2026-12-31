@@ -1,5 +1,6 @@
 import { GameList, GameMetadata, ScraperIdentifier } from '@appTypes/utils'
 import { formatDate } from '~/utils'
+import { getRuntimeEnv } from '~/utils/runtimeEnv'
 import { IGDBClient } from './auth'
 import {
   IGDBAuthConfig,
@@ -12,8 +13,8 @@ import {
 // Create a client instance (no global state)
 function createIGDBClient(): IGDBClient {
   const config: IGDBAuthConfig = {
-    clientId: import.meta.env.VITE_IGDB_API_ID || '',
-    clientSecret: import.meta.env.VITE_IGDB_API_KEY || ''
+    clientId: getRuntimeEnv('VITE_IGDB_API_ID', import.meta.env.VITE_IGDB_API_ID),
+    clientSecret: getRuntimeEnv('VITE_IGDB_API_KEY', import.meta.env.VITE_IGDB_API_KEY)
   }
 
   if (!config.clientId || !config.clientSecret) {
