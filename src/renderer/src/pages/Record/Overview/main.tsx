@@ -1,7 +1,18 @@
+import { useRouter } from '@tanstack/react-router'
 import { ActivitySquare, Calendar as CalendarIcon, Clock, Trophy } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Area, AreaChart, Bar, BarChart, Brush, CartesianGrid, XAxis, YAxis } from 'recharts'
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  Brush,
+  CartesianGrid,
+  ReferenceLine,
+  XAxis,
+  YAxis
+} from 'recharts'
 
 import { Button } from '@ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@ui/card'
@@ -17,14 +28,18 @@ import {
   getTotalplayTime,
   sortGames,
   useGameRegistry,
+  useGameSortDependencies,
   useNSFWFilteredGameIds
 } from '~/stores/game'
+import { toBusinessDateISO } from '~/stores/game/dayBoundaryUtils'
 import { getPlayTimeDistribution } from '~/stores/game/recordUtils'
-import { GameRankingItem } from './GameRankingItem'
-import { StatCard } from './StatCard'
+import { GameRankingItem } from '../components/GameRankingItem'
+import { StatCard } from '../components/StatCard'
+import { getLocalizedMonth } from '../utils'
 
 export function RecordOverview(): React.JSX.Element {
   const { t } = useTranslation('record')
+  const router = useRouter()
 
   const [showMoreTimeGames, setShowMoreTimeGames] = useState(false)
   const [showMoreScoreGames, setShowMoreScoreGames] = useState(false)
@@ -38,17 +53,23 @@ export function RecordOverview(): React.JSX.Element {
   const playedDaysYearly = getPlayedDaysYearly(filteredGameIds)
 
   // Get all game sorting data, unlimited number of games
-  const allTimeGames = sortGames(
-    { by: 'record.playTime', order: 'desc', secondary: null },
-    filteredGameIds
-  ).filter((gameId) => getGamePlayTime(gameId) > 0)
-  const allScoreGames = sortGames(
-    { by: 'record.score', order: 'desc', secondary: null },
-    filteredGameIds
-  ).filter((gameId) => {
-    const game = gameMetaIndex[gameId]
-    return game?.scoreSource == null && typeof game?.score === 'number' && game.score >= 0
-  })
+  const sortDependencies = useGameSortDependencies()
+  const { allTimeGames, allScoreGames } = useMemo(
+    () => ({
+      allTimeGames: sortGames(
+        { by: 'record.playTime', order: 'desc', secondary: null },
+        filteredGameIds
+      ).filter((gameId) => getGamePlayTime(gameId) > 0),
+      allScoreGames: sortGames(
+        { by: 'record.score', order: 'desc', secondary: null },
+        filteredGameIds
+      ).filter((gameId) => {
+        const game = gameMetaIndex[gameId]
+        return game?.scoreSource == null && typeof game?.score === 'number' && game.score >= 0
+      })
+    }),
+    [filteredGameIds, gameMetaIndex, sortDependencies]
+  )
 
   // Card display only shows the top 5
   const topTimeGames = allTimeGames.slice(0, 5)
@@ -85,6 +106,21 @@ export function RecordOverview(): React.JSX.Element {
       formattedDate: date.slice(5) // Only the month-date portion is displayed
     }))
     .sort((a, b) => a.date.localeCompare(b.date)) // Sort by date
+
+  const monthStartTicks = yearlyPlayData
+    .filter(({ date }) => date.endsWith('-01'))
+    .map(({ date }) => date)
+
+  const openMonthlyReport = (date: string): void => {
+    router.navigate({
+      to: '/record',
+      search: {
+        tab: 'monthly',
+        date: toBusinessDateISO(date),
+        year: date.slice(0, 4)
+      }
+    })
+  }
 
   const yearlyTotalPlayTime = Object.values(playedDaysYearly).reduce((sum, item) => sum + item, 0)
 
@@ -197,33 +233,58 @@ export function RecordOverview(): React.JSX.Element {
                 </svg>
               }
             >
-              <AreaChart data={yearlyPlayData} margin={{ top: 0, right: 10, bottom: 5, left: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} />
+              <AreaChart
+                data={yearlyPlayData}
+                margin={{ top: 0, right: 16, bottom: 5, left: 0 }}
+                onClick={({ activeLabel }, { target }) => {
+                  if (activeLabel && target instanceof Element && target.closest('[data-plot]')) {
+                    openMonthlyReport(activeLabel)
+                  }
+                }}
+              >
                 <XAxis
-                  dataKey="formattedDate"
+                  dataKey="date"
+                  ticks={monthStartTicks}
+                  interval={0}
+                  tickFormatter={(date: string) =>
+                    getLocalizedMonth(Number(date.slice(5, 7)) - 1, 'yearly')
+                  }
                   tickLine={false}
                   axisLine={false}
                   tickMargin={10}
-                  tickCount={6}
                 />
                 <YAxis tickLine={false} axisLine={false} tickMargin={10} />
+                <g data-plot cursor="pointer">
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} fill="transparent" />
+                  {monthStartTicks.map((date) => (
+                    <ReferenceLine
+                      key={date}
+                      x={date}
+                      stroke="var(--muted-foreground)"
+                      strokeOpacity={0.6}
+                      strokeWidth={1}
+                      strokeDasharray="3 3"
+                    />
+                  ))}
+                  <Area
+                    type="monotone"
+                    dataKey="playTime"
+                    stroke="var(--primary)"
+                    strokeWidth={2}
+                    fillOpacity={0.3}
+                    fill="var(--primary)"
+                  />
+                </g>
                 <ChartTooltip
                   content={(props) => (
                     <ChartTooltipContent
                       {...props}
+                      labelFormatter={(date) => String(date).slice(5)}
                       formatter={(value) => formatGameTime((value as number) * 60000)}
                       hideIndicator={false}
                       color="var(--primary)"
                     />
                   )}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="playTime"
-                  stroke="var(--primary)"
-                  strokeWidth={2}
-                  fillOpacity={0.3}
-                  fill="var(--primary)"
                 />
                 <Brush
                   dataKey="formattedDate"

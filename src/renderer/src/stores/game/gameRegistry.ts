@@ -22,47 +22,75 @@ interface GameRegistry {
   pendingGameMetaIndex: Record<string, Partial<GameMetaInfo>>
 
   // Registry Management Methods
+  initializeGames: (metadata: Record<string, GameMetaInfo>) => void
+  initializeGamePaths: (paths: Record<string, string>) => void
   registerGame: (gameId: string, metaInfo: GameMetaInfo) => void
   unregisterGame: (gameId: string) => void
-  setGameIds: (ids: string[]) => void
   updateGameMeta: (gameId: string, metaInfo: Partial<GameMetaInfo>) => void
-
-  // initialization state
-  initialized: boolean
-  setInitialized: (value: boolean) => void
 
   // games loaded state (phase 2 loading complete)
   gamesLoaded: boolean
   setGamesLoaded: (value: boolean) => void
+
+  // Tracks changes to sort inputs that do not update the metadata index.
+  sortDataVersion: number
+  invalidateGameSort: () => void
+}
+
+function mergeRegisteredGames(
+  state: GameRegistry,
+  metadata: Record<string, GameMetaInfo>
+): Pick<GameRegistry, 'gameMetaIndex' | 'pendingGameMetaIndex'> {
+  const gameMetaIndex = { ...state.gameMetaIndex }
+  const pendingGameMetaIndex = { ...state.pendingGameMetaIndex }
+
+  for (const [gameId, metaInfo] of Object.entries(metadata)) {
+    // Merge any earlier game-local metadata into the formal registry entry on first game registration.
+    gameMetaIndex[gameId] = {
+      ...gameMetaIndex[gameId],
+      ...pendingGameMetaIndex[gameId],
+      ...metaInfo
+    }
+    delete pendingGameMetaIndex[gameId]
+  }
+
+  return { gameMetaIndex, pendingGameMetaIndex }
 }
 
 export const useGameRegistry = create<GameRegistry>((set) => ({
   gameIds: [],
   gameMetaIndex: {},
   pendingGameMetaIndex: {},
-  initialized: false,
   gamesLoaded: false,
+  sortDataVersion: 0,
+  invalidateGameSort: (): void => set((state) => ({ sortDataVersion: state.sortDataVersion + 1 })),
+
+  initializeGames: (metadata): void =>
+    set((state) => ({
+      ...mergeRegisteredGames(state, metadata),
+      gameIds: Object.keys(metadata)
+    })),
+
+  initializeGamePaths: (paths): void =>
+    set((state) => {
+      // Both databases load independently. Publish all paths in one registry update.
+      const gameMetaIndex = { ...state.gameMetaIndex }
+      const pendingGameMetaIndex = { ...state.pendingGameMetaIndex }
+      for (const [gameId, gamePath] of Object.entries(paths)) {
+        if (gameId in gameMetaIndex) {
+          gameMetaIndex[gameId] = { ...gameMetaIndex[gameId], gamePath }
+        } else {
+          pendingGameMetaIndex[gameId] = { ...pendingGameMetaIndex[gameId], gamePath }
+        }
+      }
+      return { gameMetaIndex, pendingGameMetaIndex }
+    }),
 
   registerGame: (gameId, metaInfo): void =>
-    set((state) => {
-      // Merge any earlier game-local metadata into the formal registry entry on first game registration.
-      const pendingMeta = state.pendingGameMetaIndex[gameId]
-      const nextPendingGameMetaIndex = { ...state.pendingGameMetaIndex }
-      delete nextPendingGameMetaIndex[gameId]
-
-      return {
-        gameIds: state.gameIds.includes(gameId) ? state.gameIds : [...state.gameIds, gameId],
-        gameMetaIndex: {
-          ...state.gameMetaIndex,
-          [gameId]: {
-            ...state.gameMetaIndex[gameId],
-            ...pendingMeta,
-            ...metaInfo
-          }
-        },
-        pendingGameMetaIndex: nextPendingGameMetaIndex
-      }
-    }),
+    set((state) => ({
+      ...mergeRegisteredGames(state, { [gameId]: metaInfo }),
+      gameIds: state.gameIds.includes(gameId) ? state.gameIds : [...state.gameIds, gameId]
+    })),
 
   unregisterGame: (gameId): void =>
     set((state) => ({
@@ -74,8 +102,6 @@ export const useGameRegistry = create<GameRegistry>((set) => ({
         Object.entries(state.pendingGameMetaIndex).filter(([id]) => id !== gameId)
       )
     })),
-
-  setGameIds: (ids): void => set({ gameIds: ids }),
 
   updateGameMeta: (gameId, metaInfo): void =>
     set((state) => {
@@ -103,6 +129,5 @@ export const useGameRegistry = create<GameRegistry>((set) => ({
       }
     }),
 
-  setInitialized: (value): void => set({ initialized: value }),
   setGamesLoaded: (value): void => set({ gamesLoaded: value })
 }))

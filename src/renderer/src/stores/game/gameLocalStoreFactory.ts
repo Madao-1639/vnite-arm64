@@ -3,8 +3,8 @@ import { getValueByPath, setValueByPath } from '@appUtils'
 import type { Get, Paths } from 'type-fest'
 import { create, StoreApi, UseBoundStore } from 'zustand'
 import { syncTo } from '../utils'
-import { useGameRegistry } from './gameRegistry'
 import { useGamePathStore } from './gamePathStore'
+import { useGameRegistry } from './gameRegistry'
 
 // 单个游戏本地 store 的类型定义
 export interface SingleGameLocalState {
@@ -68,6 +68,8 @@ export function getGameLocalStore(gameId: string): GameLocalStore {
           useGameRegistry
             .getState()
             .updateGameMeta(gameId, { gamePath: currentData.path?.gamePath || '' })
+        } else if (path === 'utils.rootPath' || path === 'utils') {
+          useGameRegistry.getState().invalidateGameSort()
         }
 
         await syncTo('game-local', gameId, currentData)
@@ -98,16 +100,18 @@ export async function initializeGameLocalStores(
     awaitPathValidity?: boolean
   }
 ): Promise<void> {
-  Object.entries(documents).forEach(([gameId, gameData]) => {
-    const store = getGameLocalStore(gameId)
-    store.getState().initialize(gameData)
-  })
+  const pathsByGameId: Record<string, string> = {}
+  const gamePathsToCheck: string[] = []
+  for (const [gameId, data] of Object.entries(documents)) {
+    getGameLocalStore(gameId).setState({ data, initialized: true })
+    const gamePath = data.path?.gamePath || ''
+    pathsByGameId[gameId] = gamePath
+    if (gamePath) gamePathsToCheck.push(gamePath)
+  }
 
-  const gamePaths = Object.values(documents)
-    .map((doc) => doc.path?.gamePath)
-    .filter((p): p is string => !!p)
-  useGamePathStore.getState().addPaths(gamePaths)
+  useGameRegistry.getState().initializeGamePaths(pathsByGameId)
 
+  useGamePathStore.getState().addPaths(gamePathsToCheck)
   const verifyPromise = useGamePathStore.getState().verifyAll()
   if (options?.awaitPathValidity) {
     await verifyPromise
@@ -117,6 +121,7 @@ export async function initializeGameLocalStores(
 export function deleteGameLocalStore(gameId: string): void {
   if (gameLocalStores[gameId]) {
     delete gameLocalStores[gameId]
+    useGameRegistry.getState().invalidateGameSort()
     console.log(`[Store] game local store ${gameId} deleted`)
   }
 }
