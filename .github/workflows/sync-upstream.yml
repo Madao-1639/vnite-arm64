@@ -1,0 +1,120 @@
+name: Auto Sync Upstream and Release (ARM64)
+
+on:
+  schedule:
+    # Every Monday at 09:00 Beijing Time (UTC+8) = 01:00 UTC
+    - cron: '0 1 * * 1'
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: 'Optional upstream release tag to sync (defaults to latest stable release)'
+        required: false
+        type: string
+        default: ''
+
+concurrency:
+  group: sync-upstream-arm64
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  check-and-merge:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      tag: ${{ steps.check.outputs.tag }}
+      upstream_sha: ${{ steps.merge.outputs.upstream_sha }}
+      staging_branch: ${{ steps.merge.outputs.staging_branch }}
+
+    steps:
+      - name: Check Upstream Latest Release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ inputs.target_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TARGET_TAG" ]; then
+            TAG="$TARGET_TAG"
+          else
+            TAG="$(gh api repos/ximu3/vnite/releases/latest --jq '.tag_name')"
+          fi
+
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "::error::Failed to resolve upstream release tag from ximu3/vnite"
+            exit 1
+          fi
+
+          echo "Upstream target tag: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG already exists in ${{ github.repository }}. Nothing to do."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "New upstream release detected: $TAG"
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout arm64 Branch
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: arm64
+          fetch-depth: 0
+
+      - name: Try Merging Upstream Tag into Staging Branch
+        id: merge
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/ximu3/vnite.git
+          git fetch upstream "refs/tags/${TAG}:refs/tags/upstream-${TAG}"
+
+          UPSTREAM_SHA="$(git rev-list -n 1 "refs/tags/upstream-${TAG}")"
+          STAGING_BRANCH="auto-sync/${TAG}"
+
+          echo "Upstream ${TAG} commit: ${UPSTREAM_SHA}"
+          git checkout -B "${STAGING_BRANCH}" origin/arm64
+
+          if ! git merge --no-edit -m "chore(arm64): 自动同步上游 ${TAG} 更新" "${UPSTREAM_SHA}"; then
+            echo "::error::Auto-merge failed for upstream ${TAG} due to merge conflicts. Manual intervention required."
+            echo "Conflicting files:"
+            git diff --name-only --diff-filter=U || true
+            exit 1
+          fi
+
+          git push --force origin "HEAD:refs/heads/${STAGING_BRANCH}"
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+          echo "staging_branch=${STAGING_BRANCH}" >> "$GITHUB_OUTPUT"
+
+  build-and-release:
+    needs: check-and-merge
+    if: needs.check-and-merge.outputs.should_build == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.check-and-merge.outputs.staging_branch }}
+      release_tag: ${{ needs.check-and-merge.outputs.tag }}
+      publish_branch: arm64
+      sync_main_sha: ${{ needs.check-and-merge.outputs.upstream_sha }}
+    secrets: inherit
+
+  cleanup-staging:
+    needs: [check-and-merge, build-and-release]
+    if: always() && needs.check-and-merge.outputs.staging_branch != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete Temporary Staging Branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STAGING_BRANCH: ${{ needs.check-and-merge.outputs.staging_branch }}
+        run: |
+          gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/${STAGING_BRANCH}" || true

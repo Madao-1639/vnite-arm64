@@ -5,6 +5,28 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to checkout and build (e.g. temporary staging branch)'
+        required: false
+        type: string
+        default: ''
+      release_tag:
+        description: 'Tag to create and publish release for after build and verification succeed'
+        required: false
+        type: string
+        default: ''
+      publish_branch:
+        description: 'Branch to push verified HEAD to after build and verification succeed'
+        required: false
+        type: string
+        default: ''
+      sync_main_sha:
+        description: 'Upstream commit SHA to fast-forward origin/main to on success'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   build-win-arm64:
@@ -20,6 +42,9 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: ${{ inputs.release_tag != '' && '0' || '1' }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -254,10 +279,41 @@ jobs:
             dist/*-arm64-setup.exe.blockmap
           retention-days: 14
 
+      - name: Push Verified Branches and Tag
+        if: inputs.release_tag != ''
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLISH_BRANCH: ${{ inputs.publish_branch }}
+          SYNC_MAIN_SHA: ${{ inputs.sync_main_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:SYNC_MAIN_SHA) {
+            git fetch origin main
+            $mainHead = (git rev-parse origin/main).Trim()
+            if ($mainHead -ne $env:SYNC_MAIN_SHA) {
+              git merge-base --is-ancestor $mainHead $env:SYNC_MAIN_SHA
+              if ($LASTEXITCODE -eq 0) {
+                git push origin "$($env:SYNC_MAIN_SHA):refs/heads/main"
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              } else {
+                Write-Host "Skipping origin/main fast-forward: $mainHead is not an ancestor of $($env:SYNC_MAIN_SHA)"
+              }
+            }
+          }
+          if ($env:PUBLISH_BRANCH) {
+            git push origin "HEAD:refs/heads/$($env:PUBLISH_BRANCH)"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          git tag -f $env:RELEASE_TAG HEAD
+          git push origin "refs/tags/$($env:RELEASE_TAG)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Upload to Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
           files: |
             ${{ steps.outputs.outputs.exe }}
             dist/latest*.yml
